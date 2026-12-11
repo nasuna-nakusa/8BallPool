@@ -2,6 +2,7 @@ package app.hack.eightballpool;
 
 import android.annotation.SuppressLint;
 import android.app.Notification;
+import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
@@ -26,8 +27,6 @@ import android.widget.RelativeLayout;
 
 import androidx.core.app.NotificationCompat;
 
-import java.util.Objects;
-
 import static app.hack.eightballpool.App.CHANNEL_ID;
 
 import myproject.R;
@@ -46,10 +45,10 @@ public class ViewService extends Service {
     private Normal normal;
     private Trickshot trickshot;
     private NineBall nineBall;
-    private Button btn_normal, btn_trickshot, btn_trickshot_second_line, btn_nineBall;
+    private Button btn_normal, btn_trickshot, btn_trickshot_second_line, btn_nineBall, btn_hide;
+    private boolean foregroundStarted;
+    private boolean shakeArmed = true;
     private MediaPlayer mediaPlayer;
-
-    private float accel, accelCurrent, accelLast;
 
     boolean secondLine = false;
 
@@ -77,7 +76,7 @@ public class ViewService extends Service {
         btn_trickshot_second_line = view.findViewById(R.id.btn_trickshot_second_ine);
         btn_nineBall = view.findViewById(R.id.btn_nineBall);
 
-        Button btn_hide = view.findViewById(R.id.btn_hide);
+        btn_hide = view.findViewById(R.id.btn_hide);
 
         mediaPlayer = MediaPlayer.create(this, R.raw.touch);
 
@@ -93,6 +92,9 @@ public class ViewService extends Service {
         });
 
         layoutParams();
+        showNormal();
+        btn_normal.setBackgroundResource(R.drawable.button_normal_clicked);
+        setOverlayMode(MODE_PLAY);
         sensorManager();
     }
 
@@ -225,40 +227,47 @@ public class ViewService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null) {
-            if (Objects.equals(intent.getAction(), "STOP")) {
-                stopForegroundService();
-                return START_NOT_STICKY;
-            }
-
-            Intent stopNotificationIntent = new Intent(this, ViewService.class);
-            stopNotificationIntent.setAction("STOP");
-
-            @SuppressLint("UnspecifiedImmutableFlag")
-            PendingIntent stopPendingIntent = PendingIntent.getService(this, 0, stopNotificationIntent, PendingIntent.FLAG_UPDATE_CURRENT);
-
-            Intent notificationIntent = new Intent(this, MainActivity.class);
-
-            @SuppressLint("UnspecifiedImmutableFlag")
-            PendingIntent pendingIntent = PendingIntent.getActivity(this, 0, notificationIntent, 0);
-
-            Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_android)
-                .setContentIntent(pendingIntent)
-                .addAction(0, getString(R.string.close), stopPendingIntent)
-                .build();
-
-            startForeground(1, notification);
+        String action = intent == null ? null : intent.getAction();
+        if (!foregroundStarted) {
+            startForeground(1, createNotification());
+            foregroundStarted = true;
         }
-
+        if ("STOP".equals(action)) {
+            stopForeground(true);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        if ("TOGGLE_EDIT".equals(action)) {
+            setOverlayMode(overlayMode == MODE_EDIT ? MODE_PLAY : MODE_EDIT);
+        } else if ("TOGGLE_VISIBLE".equals(action)) {
+            setOverlayMode(overlayMode == MODE_HIDDEN ? MODE_PLAY : MODE_HIDDEN);
+        } else {
+            setOverlayMode(MODE_PLAY);
+        }
         return START_NOT_STICKY;
     }
 
-    private void stopForegroundService() {
-        Control.stop(this);
+    private PendingIntent serviceAction(String action, int requestCode) {
+        Intent intent = new Intent(this, ViewService.class).setAction(action);
+        return PendingIntent.getService(this, requestCode, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
 
-        stopForeground(true);
-        stopSelf();
+    private Notification createNotification() {
+        String status = overlayMode == MODE_EDIT ? "Ajuste ativo: toque em JOGAR para liberar a tela"
+            : overlayMode == MODE_PLAY ? "Sobreposição visível: toques liberados"
+            : "Sobreposição oculta";
+        return new NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_android)
+            .setContentTitle("Controle da sobreposição")
+            .setContentText(status)
+            .setStyle(new NotificationCompat.BigTextStyle().bigText(status))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .addAction(0, overlayMode == MODE_EDIT ? "JOGAR" : "AJUSTAR", serviceAction("TOGGLE_EDIT", 1))
+            .addAction(0, overlayMode == MODE_HIDDEN ? "MOSTRAR" : "OCULTAR", serviceAction("TOGGLE_VISIBLE", 2))
+            .addAction(0, "FECHAR", serviceAction("STOP", 3))
+            .build();
     }
 
     private void layoutParams() {
@@ -316,24 +325,33 @@ public class ViewService extends Service {
                 view.setVisibility(View.INVISIBLE);
             }
         }
+        boolean editing = mode == MODE_EDIT;
+        int controls = editing ? View.VISIBLE : View.INVISIBLE;
+        btn_normal.setVisibility(controls);
+        btn_trickshot.setVisibility(controls);
+        btn_nineBall.setVisibility(controls);
+        btn_hide.setVisibility(controls);
+        btn_trickshot_second_line.setVisibility(editing && trickshot.getVisibility() == View.VISIBLE
+            ? View.VISIBLE : View.GONE);
         windowManager.updateViewLayout(view, overlayParams);
+        view.invalidate();
+        if (foregroundStarted) {
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) manager.notify(1, createNotification());
+        }
     }
 
     private final SensorEventListener mSensorListener = new SensorEventListener() {
         @Override
         public void onSensorChanged(SensorEvent event) {
+            float x = event.values[0];
             float y = event.values[1];
             float z = event.values[2];
-
-            accelLast = accelCurrent;
-            accelCurrent = (float) Math.sqrt(y * y + z * z);
-
-            float delta = accelCurrent - accelLast;
-
-            accel = accel * 0.9f + delta;
-
+            float magnitude = (float) Math.sqrt(x*x + y*y + z*z);
+            if (magnitude < 12.0f) shakeArmed = true;
             long now = SystemClock.elapsedRealtime();
-            if (accel > 8 && accel < 15 && now - lastShake >= 1500L) {
+            if (shakeArmed && magnitude > 16.0f && now - lastShake >= 1800L) {
+                shakeArmed = false;
                 lastShake = now;
                 setOverlayMode(overlayMode == MODE_EDIT ? MODE_PLAY : MODE_EDIT);
             }
@@ -346,17 +364,14 @@ public class ViewService extends Service {
     public void sensorManager() {
         sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
 
-        Objects.requireNonNull(sensorManager)
-            .registerListener(
-                mSensorListener,
-                sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER),
-                SensorManager.SENSOR_DELAY_FASTEST
-            );
-
-        accel = 0f;
+        if (sensorManager != null) {
+            Sensor accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+            if (accelerometer != null) {
+                sensorManager.registerListener(mSensorListener, accelerometer,
+                    SensorManager.SENSOR_DELAY_GAME);
+            }
+        }
         lastShake = SystemClock.elapsedRealtime();
-        accelCurrent = SensorManager.GRAVITY_EARTH;
-        accelLast = SensorManager.GRAVITY_EARTH;
     }
 
     @Override
