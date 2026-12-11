@@ -26,10 +26,16 @@ jobs:
           sed -i "s/com.android.tools.build:gradle:9.4.1/com.android.tools.build:gradle:8.13.2/" build.gradle
           sed -i '/^android {/a\    namespace "app.hack.eightballpool"' app/build.gradle
           printf '%s\n' 'org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8' 'android.useAndroidX=true' 'android.enableJetifier=true' 'android.nonTransitiveRClass=false' > gradle.properties
-      - name: Set up Android command-line tools
+      - name: Set up Android SDK and required packages
         uses: android-actions/setup-android@v3
-      - name: Install Android SDK
-        run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;35.0.0"
+          log-accepted-android-sdk-licenses: false
+      - name: Verify SDK installation
+        run: |
+          sdkmanager --version
+          test -f "$ANDROID_HOME/platforms/android-36/android.jar"
+          test -d "$ANDROID_HOME/build-tools/35.0.0"
       - name: Compile debug APK
         run: gradle :app:assembleDebug --no-daemon --stacktrace
       - name: Upload APK
