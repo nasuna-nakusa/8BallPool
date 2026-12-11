@@ -1,7 +1,5 @@
 package app.hack.eightballpool;
 
-import android.animation.Animator;
-import android.animation.AnimatorListenerAdapter;
 import android.annotation.SuppressLint;
 import android.app.Notification;
 import android.app.PendingIntent;
@@ -14,6 +12,9 @@ import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.hardware.input.InputManager;
+import android.os.Build;
+import android.os.SystemClock;
 import android.media.MediaPlayer;
 import android.os.IBinder;
 import android.view.Gravity;
@@ -33,6 +34,12 @@ import myproject.R;
 
 public class ViewService extends Service {
     private WindowManager windowManager;
+    private WindowManager.LayoutParams overlayParams;
+    private static final int MODE_HIDDEN = 0;
+    private static final int MODE_EDIT = 1;
+    private static final int MODE_PLAY = 2;
+    private int overlayMode = MODE_HIDDEN;
+    private long lastShake = 0L;
     private SensorManager sensorManager;
     private View view;
     private RelativeLayout board;
@@ -78,7 +85,12 @@ public class ViewService extends Service {
         btn_trickshot.setOnClickListener(showTrickshot);
         btn_trickshot_second_line.setOnClickListener(showSecondLine);
         btn_nineBall.setOnClickListener(showNineBall);
+        btn_hide.setText("JOGAR");
         btn_hide.setOnClickListener(hide);
+        btn_hide.setOnLongClickListener(v -> {
+            setOverlayMode(MODE_HIDDEN);
+            return true;
+        });
 
         layoutParams();
         sensorManager();
@@ -207,7 +219,7 @@ public class ViewService extends Service {
         @Override
         public void onClick(View v) {
             mediaPlayer.start();
-            board.setVisibility(View.GONE);
+            setOverlayMode(MODE_PLAY);
         }
     };
 
@@ -216,6 +228,7 @@ public class ViewService extends Service {
         if (intent != null) {
             if (Objects.equals(intent.getAction(), "STOP")) {
                 stopForegroundService();
+                return START_NOT_STICKY;
             }
 
             Intent stopNotificationIntent = new Intent(this, ViewService.class);
@@ -255,7 +268,9 @@ public class ViewService extends Service {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
             PixelFormat.TRANSLUCENT
         );
 
@@ -264,7 +279,44 @@ public class ViewService extends Service {
         params.verticalMargin = boardMarginBottom;
 
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
-        windowManager.addView(view, params);
+        overlayParams = params;
+        overlayParams.alpha = 0.0f;
+        view.setVisibility(View.INVISIBLE);
+        windowManager.addView(view, overlayParams);
+    }
+
+    private void setOverlayMode(int mode) {
+        if (view == null || overlayParams == null || windowManager == null) return;
+        overlayMode = mode;
+        board.animate().cancel();
+        board.setAlpha(1.0f);
+        int baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
+        if (mode == MODE_EDIT) {
+            overlayParams.flags = baseFlags;
+            overlayParams.alpha = 1.0f;
+            board.setVisibility(View.VISIBLE);
+            view.setVisibility(View.VISIBLE);
+        } else {
+            overlayParams.flags = baseFlags | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            if (mode == MODE_PLAY) {
+                float opacity = 0.75f;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    InputManager inputManager = getSystemService(InputManager.class);
+                    if (inputManager != null) {
+                        opacity = Math.min(opacity,
+                            inputManager.getMaximumObscuringOpacityForTouch());
+                    }
+                }
+                overlayParams.alpha = opacity;
+                board.setVisibility(View.VISIBLE);
+                view.setVisibility(View.VISIBLE);
+            } else {
+                overlayParams.alpha = 0.0f;
+                view.setVisibility(View.INVISIBLE);
+            }
+        }
+        windowManager.updateViewLayout(view, overlayParams);
     }
 
     private final SensorEventListener mSensorListener = new SensorEventListener() {
@@ -280,17 +332,10 @@ public class ViewService extends Service {
 
             accel = accel * 0.9f + delta;
 
-            if (accel > 8 && accel < 15) {
-                board.setVisibility(View.VISIBLE);
-                board.setAlpha(0.0f);
-                board.animate().setDuration(1000).alpha(1.0f).setListener(new AnimatorListenerAdapter() {
-                    @Override
-                    public void onAnimationEnd(Animator animation) {
-                        super.onAnimationEnd(animation);
-
-                        board.animate().setListener(null);
-                    }
-                });
+            long now = SystemClock.elapsedRealtime();
+            if (accel > 8 && accel < 15 && now - lastShake >= 1500L) {
+                lastShake = now;
+                setOverlayMode(overlayMode == MODE_EDIT ? MODE_PLAY : MODE_EDIT);
             }
         }
 
@@ -308,7 +353,8 @@ public class ViewService extends Service {
                 SensorManager.SENSOR_DELAY_FASTEST
             );
 
-        accel = 10f;
+        accel = 0f;
+        lastShake = SystemClock.elapsedRealtime();
         accelCurrent = SensorManager.GRAVITY_EARTH;
         accelLast = SensorManager.GRAVITY_EARTH;
     }
@@ -317,9 +363,12 @@ public class ViewService extends Service {
     public void onDestroy() {
         super.onDestroy();
 
-        sensorManager.unregisterListener(mSensorListener);
-
-        if (view != null) {
+        if (sensorManager != null) sensorManager.unregisterListener(mSensorListener);
+        if (mediaPlayer != null) {
+            mediaPlayer.release();
+            mediaPlayer = null;
+        }
+        if (view != null && windowManager != null && view.isAttachedToWindow()) {
             windowManager.removeView(view);
         }
     }
